@@ -132,9 +132,56 @@ var Demo = {
     var db = this.read();
     return {
       bahan: db.bahan, menu: db.menu, resep: db.resep,
+      alias: db.alias || [],
+      majoo: db.majoo || { base_url: '', api_key: '', aktif: false, last_sync: null },
       pesanan: db.pesanan.slice().sort(function (a, b) { return new Date(b.waktu) - new Date(a.waktu); }),
       items: db.items, mutasi: db.mutasi.slice().sort(function (a, b) { return new Date(b.waktu) - new Date(a.waktu); })
     };
+  },
+  simpanPesananImpor: function (lines, waktu, kode, catatan) {
+    var db = this.read();
+    var t = waktu || new Date().toISOString();
+    var p = { id: uid(), kode: kode || ('IMP-' + t.slice(2, 10).replace(/-/g, '')), waktu: t, total: 0, hpp: 0, catatan: catatan || null, status: 'selesai' };
+    lines.forEach(function (l) {
+      p.total += Number(l.harga) * Number(l.qty);
+      p.hpp += Number(l.hpp) * Number(l.qty);
+      db.items.push({
+        id: uid(), pesanan_id: p.id, menu_id: l.menu_id, nama_menu: l.nama,
+        qty: Number(l.qty), harga_satuan: Number(l.harga), hpp_satuan: Number(l.hpp)
+      });
+      db.resep.filter(function (r) { return r.menu_id === l.menu_id; }).forEach(function (r) {
+        var b = db.bahan.filter(function (x) { return x.id === r.bahan_id; })[0];
+        if (!b) return;
+        var pakai = Number(r.qty) * Number(l.qty);
+        b.stok = Number(b.stok) - pakai;
+        db.mutasi.push({
+          id: uid(), bahan_id: b.id, waktu: t, tipe: 'keluar', qty: pakai,
+          harga_satuan: hargaSatuan(b), ref_id: p.id, catatan: 'Impor penjualan'
+        });
+      });
+    });
+    db.pesanan.push(p);
+    this.write(db);
+    return p;
+  },
+  simpanAlias: function (alias, menuId) {
+    var db = this.read();
+    db.alias = db.alias || [];
+    var key = String(alias).trim();
+    db.alias = db.alias.filter(function (a) { return a.alias.toLowerCase() !== key.toLowerCase(); });
+    if (menuId) db.alias.push({ id: uid(), alias: key, menu_id: menuId });
+    this.write(db);
+  },
+  simpanMajoo: function (s) {
+    var db = this.read();
+    db.majoo = Object.assign({ base_url: '', api_key: '', aktif: false, last_sync: null }, db.majoo || {}, s);
+    this.write(db);
+  },
+  catatImpor: function (row) {
+    var db = this.read();
+    db.impor = db.impor || [];
+    db.impor.push(Object.assign({ id: uid(), waktu: new Date().toISOString() }, row));
+    this.write(db);
   },
   simpanPesanan: function (lines, catatan) {
     var db = this.read();
@@ -270,13 +317,40 @@ var SB = {
       SB.q('bahan'), SB.q('menu'), SB.q('resep'),
       SB.q('pesanan', '*', 'waktu', 1000),
       SB.q('pesanan_item'),
-      SB.q('mutasi_stok', '*', 'waktu', 2000)
+      SB.q('mutasi_stok', '*', 'waktu', 2000),
+      SB.q('menu_alias'),
+      SB.q('majoo_settings')
     ]);
-    res.forEach(function (r) { if (r.error) throw new Error(r.error.message); });
+    res.forEach(function (r, i) { if (r.error && i < 6) throw new Error(r.error.message); });
     return {
       bahan: res[0].data, menu: res[1].data, resep: res[2].data,
-      pesanan: res[3].data, items: res[4].data, mutasi: res[5].data
+      pesanan: res[3].data, items: res[4].data, mutasi: res[5].data,
+      alias: (res[6] && res[6].data) || [],
+      majoo: (res[7] && res[7].data && res[7].data[0]) || { base_url: '', api_key: '', aktif: false, last_sync: null }
     };
+  },
+  simpanPesananImpor: async function (items, waktu, kode, catatan) {
+    var r = await state.sb.rpc('catat_pesanan_impor', {
+      p_items: items, p_waktu: waktu, p_kode: kode || null, p_catatan: catatan || null
+    });
+    if (r.error) throw new Error(r.error.message);
+    return r.data;
+  },
+  simpanAlias: async function (alias, menuId) {
+    var key = String(alias).trim();
+    await state.sb.from('menu_alias').delete().ilike('alias', key);
+    if (menuId) {
+      var r = await state.sb.from('menu_alias').insert({ alias: key, menu_id: menuId });
+      if (r.error) throw new Error(r.error.message);
+    }
+  },
+  simpanMajoo: async function (s) {
+    var r = await state.sb.from('majoo_settings').upsert(Object.assign({ id: 1, updated_at: new Date().toISOString() }, s));
+    if (r.error) throw new Error(r.error.message);
+  },
+  catatImpor: async function (row) {
+    var r = await state.sb.from('impor_batch').insert(row);
+    if (r.error) throw new Error(r.error.message);
   },
   simpanPesanan: async function (lines, catatan) {
     var r = await state.sb.rpc('catat_pesanan', { p_items: lines, p_catatan: catatan || null });
@@ -356,6 +430,20 @@ var API = {
   },
   simpanResep: function (id, rows) {
     return state.mode === 'supabase' ? SB.simpanResep(id, rows) : Demo.simpanResep(id, rows);
+  },
+  simpanPesananImpor: function (items, waktu, kode, catatan) {
+    return state.mode === 'supabase'
+      ? SB.simpanPesananImpor(items, waktu, kode, catatan)
+      : Demo.simpanPesananImpor(items, waktu, kode, catatan);
+  },
+  simpanAlias: function (alias, menuId) {
+    return state.mode === 'supabase' ? SB.simpanAlias(alias, menuId) : Demo.simpanAlias(alias, menuId);
+  },
+  simpanMajoo: function (s) {
+    return state.mode === 'supabase' ? SB.simpanMajoo(s) : Demo.simpanMajoo(s);
+  },
+  catatImpor: function (row) {
+    return state.mode === 'supabase' ? SB.catatImpor(row) : Demo.catatImpor(row);
   }
 };
 
@@ -365,6 +453,7 @@ var ICONS = {
   stok: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3.5 8 12 4l8.5 4v8L12 20l-8.5-4V8Z"/><path d="M3.5 8 12 12l8.5-4M12 12v8"/></svg>',
   menu: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 4h14v16l-7-4-7 4V4Z"/><path d="M9 9h6M9 13h4"/></svg>',
   laporan: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 20V6M4 20h16"/><path d="M8 16v-4M12.5 16V8M17 16v-6"/></svg>',
+  impor: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 15V4M8 11l4 4 4-4"/><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>',
   setelan: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.9 1.2 2 2 0 1 1-4 0 1.7 1.7 0 0 0-2.9-1.2l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.7 1.7 0 0 0 3 15a2 2 0 1 1 0-4 1.7 1.7 0 0 0 1.4-2.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1A1.7 1.7 0 0 0 10 4a2 2 0 1 1 4 0 1.7 1.7 0 0 0 2.9 1.4l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1A1.7 1.7 0 0 0 21 11a2 2 0 1 1 0 4Z"/></svg>'
 };
 var TABS = [
@@ -372,6 +461,7 @@ var TABS = [
   { id: 'stok', label: 'Stok', title: 'Stok Bahan', sub: 'Stok, pembelian masuk, dan koreksi opname' },
   { id: 'menu', label: 'Menu', title: 'Menu & Resep', sub: 'HPP dan komposisi tiap menu' },
   { id: 'laporan', label: 'Laporan', title: 'Laporan', sub: 'Penjualan, pemakaian bahan, stok kritis' },
+  { id: 'impor', label: 'Impor', title: 'Impor Penjualan', sub: 'Tarik penjualan dari ekspor Majoo, stok ikut terpotong' },
   { id: 'setelan', label: 'Setelan', title: 'Setelan', sub: 'Koneksi database, backup, catatan data' }
 ];
 
@@ -472,6 +562,7 @@ function render() {
   else if (state.tab === 'stok') v.innerHTML = viewStok();
   else if (state.tab === 'menu') v.innerHTML = viewMenu();
   else if (state.tab === 'laporan') v.innerHTML = viewLaporan();
+  else if (state.tab === 'impor') v.innerHTML = viewImpor();
   else v.innerHTML = viewSetelan();
   bindView();
 }
@@ -830,6 +921,17 @@ function viewSetelan() {
     'Resep <b>TANGARINE</b> di file sumber memakai bahan PINEAPLE, perlu dicek ke dapur.<br>' +
     'Stok awal semua bahan 0, isi lewat tombol Masuk / Koreksi di halaman Stok.' +
     '</div></div></div>' +
+    '<div class="card" style="margin-top:16px"><div class="card-head"><h3>Integrasi Majoo Open API</h3>' +
+    '<span class="tag ' + ((state.data.majoo && state.data.majoo.aktif) ? 'ok' : 'neutral') + '">' + ((state.data.majoo && state.data.majoo.aktif) ? 'Aktif' : 'Belum aktif') + '</span></div><div class="card-pad">' +
+    '<div class="grid" style="grid-template-columns:1fr 1fr">' +
+    '<div class="field"><label>Base URL</label><input id="mj-url" placeholder="https://..." value="' + esc((state.data.majoo && state.data.majoo.base_url) || '') + '"></div>' +
+    '<div class="field"><label>API key</label><input id="mj-key" type="password" placeholder="belum diisi" value="' + esc((state.data.majoo && state.data.majoo.api_key) || '') + '"></div>' +
+    '</div>' +
+    '<div class="row" style="gap:14px;flex-wrap:wrap"><label class="small"><input type="checkbox" id="mj-aktif"' + ((state.data.majoo && state.data.majoo.aktif) ? ' checked' : '') + '> Aktifkan penarikan otomatis</label>' +
+    '<button class="btn btn-ghost btn-sm" id="mj-save">Simpan</button>' +
+    '<button class="btn btn-ghost btn-sm" id="mj-tarik">Tarik transaksi</button></div>' +
+    '<div class="small muted" style="margin-top:10px;line-height:1.6">Kredensial disimpan di tabel <code>majoo_settings</code> (hanya bisa dibaca user yang login). Endpoint dan bentuk respons masih menunggu dokumentasi resmi Majoo, jadi penarikan otomatis belum dipakai sampai akses API disetujui. Selama itu, impor lewat file ekspor di tab <b>Impor</b> tetap jalan.</div>' +
+    '</div></div>' +
     '<div class="card" style="margin-top:16px"><div class="card-head"><h3>Cara pakai</h3></div><div class="card-pad small" style="line-height:1.8">' +
     '<b>1.</b> Stok → tombol <b>Masuk</b> setiap kali belanja bahan (isi jumlah + harga kemasan).<br>' +
     '<b>2.</b> Kasir → klik menu sesuai pesanan, lalu <b>Simpan pesanan</b>. Stok bahan otomatis berkurang sesuai resep.<br>' +
@@ -990,6 +1092,7 @@ function bindView() {
   else if (state.tab === 'stok') bindStok();
   else if (state.tab === 'menu') bindMenu();
   else if (state.tab === 'laporan') bindLaporan();
+  else if (state.tab === 'impor') bindImpor();
   else bindSetelan();
 }
 
@@ -1142,6 +1245,21 @@ function bindSetelan() {
     };
     rd.readAsText(f);
   };
+  var mjs = $('#mj-save');
+  if (mjs) mjs.onclick = async function () {
+    try {
+      await API.simpanMajoo({
+        base_url: ($('#mj-url').value || '').trim(),
+        api_key: ($('#mj-key').value || '').trim(),
+        aktif: !!($('#mj-aktif') && $('#mj-aktif').checked)
+      });
+      await API.load();
+      render();
+      toast('Setelan Majoo disimpan');
+    } catch (e) { toast('Gagal menyimpan: ' + e.message, true); }
+  };
+  var mjt = $('#mj-tarik');
+  if (mjt) mjt.onclick = tarikTransaksiMajoo;
   var rs = $('#btn-reset');
   if (rs) rs.onclick = function () {
     openModal('Reset data demo?', '<p class="small" style="margin:0">Semua data di browser ini dihapus dan dikembalikan ke data awal.</p>',
@@ -1152,6 +1270,381 @@ function bindSetelan() {
       API.load().then(function () { closeModal(); render(); toast('Data demo direset'); });
     };
   };
+}
+
+/* ---------------- IMPOR PENJUALAN (MAJOO) ---------------- */
+var IMP = {
+  file: null, header: [], rows: [], map: { nama: -1, qty: -1, tanggal: -1, harga: -1, nota: -1 },
+  tanggalManual: '', produk: [], total: 0, busy: false
+};
+
+function normNama(s) {
+  return String(s || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+function lev(a, b) {
+  a = a || ''; b = b || '';
+  var m = a.length, n = b.length, i, j, prev = [], cur = [];
+  if (!m) return n; if (!n) return m;
+  for (j = 0; j <= n; j++) prev[j] = j;
+  for (i = 1; i <= m; i++) {
+    cur = [i];
+    for (j = 1; j <= n; j++) {
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    prev = cur;
+  }
+  return prev[n];
+}
+function mirip(a, b) {
+  var s = 1 - lev(a, b) / Math.max(a.length, b.length, 1);
+  var ta = a.split(' '), tb = b.split(' ');
+  var sama = ta.filter(function (t) { return tb.indexOf(t) >= 0; }).length;
+  var token = sama / Math.max(ta.length, tb.length, 1);
+  return Math.max(s, token * 0.95);
+}
+
+/* --- parser CSV --- */
+function parseCSV(text) {
+  text = text.replace(/^\uFEFF/, '');
+  var firstLine = text.split(/\r?\n/)[0] || '';
+  var delim = ',';
+  [[';', (firstLine.match(/;/g) || []).length], ['\t', (firstLine.match(/\t/g) || []).length], [',', (firstLine.match(/,/g) || []).length]]
+    .forEach(function (p) { if (p[1] > (firstLine.split(delim).length - 1)) delim = p[0]; });
+  var rows = [], row = [], cur = '', q = false;
+  for (var i = 0; i < text.length; i++) {
+    var c = text[i];
+    if (q) {
+      if (c === '"' && text[i + 1] === '"') { cur += '"'; i++; }
+      else if (c === '"') { q = false; }
+      else cur += c;
+    } else {
+      if (c === '"') q = true;
+      else if (c === delim) { row.push(cur); cur = ''; }
+      else if (c === '\n') { row.push(cur); rows.push(row); row = []; cur = ''; }
+      else if (c === '\r') { }
+      else cur += c;
+    }
+  }
+  if (cur !== '' || row.length) { row.push(cur); rows.push(row); }
+  return rows.filter(function (r) { return r.some(function (c) { return String(c).trim() !== ''; }); });
+}
+
+/* --- deteksi header & kolom --- */
+function pilihHeader(rows) {
+  var best = 0, bestScore = -1;
+  for (var i = 0; i < Math.min(rows.length, 8); i++) {
+    var teks = rows[i].filter(function (c) { return String(c).trim() !== '' && isNaN(Number(c)); }).length;
+    if (teks > bestScore) { bestScore = teks; best = i; }
+  }
+  return best;
+}
+function deteksiKolom(header) {
+  var map = { nama: -1, qty: -1, tanggal: -1, harga: -1, nota: -1 };
+  var pola = {
+    nama: ['nama produk', 'nama menu', 'produk', 'product', 'menu', 'item', 'nama'],
+    qty: ['qty', 'quantity', 'jumlah', 'terjual', 'jml', 'kuantitas'],
+    tanggal: ['tanggal', 'tgl', 'date', 'waktu', 'jam'],
+    harga: ['harga jual', 'harga', 'price', 'total', 'subtotal', 'penjualan', 'omzet', 'amount'],
+    nota: ['no transaksi', 'nomor transaksi', 'no struk', 'invoice', 'receipt', 'nota', 'order', 'kode']
+  };
+  header.forEach(function (h, i) {
+    var t = normNama(h);
+    Object.keys(pola).forEach(function (k) {
+      if (map[k] >= 0) return;
+      if (pola[k].some(function (p) { return t.indexOf(p) >= 0; })) map[k] = i;
+    });
+  });
+  return map;
+}
+
+/* --- cocokkan nama produk ke menu --- */
+function cocokkanProduk() {
+  var menus = state.data.menu.filter(function (m) { return m.aktif !== false; });
+  var alias = state.data.alias || [];
+  var mapNama = {}, mapAlias = {};
+  menus.forEach(function (m) { mapNama[normNama(m.nama)] = m; });
+  alias.forEach(function (a) { mapAlias[normNama(a.alias)] = a.menu_id; });
+
+  var hasil = [];
+  IMP.rows.forEach(function (r, idx) {
+    var raw = String(r[IMP.map.nama] == null ? '' : r[IMP.map.nama]).trim();
+    if (!raw) return;
+    var key = normNama(raw);
+    if (hasil.some(function (h) { return h.key === key; })) return;
+    var qty = 0;
+    IMP.rows.forEach(function (rr) {
+      if (normNama(String(rr[IMP.map.nama] || '')) !== key) return;
+      var v = Number(String(rr[IMP.map.qty] || '0').replace(/[^0-9.,-]/g, '').replace(/\.(?=\d{3}\b)/g, '').replace(',', '.'));
+      if (!isNaN(v)) qty += v;
+    });
+    var item = { key: key, nama: raw, qty: qty, status: 'belum', menu_id: '', saran: '', skor: 0 };
+    if (mapNama[key]) { item.status = 'cocok'; item.menu_id = mapNama[key].id; }
+    else if (mapAlias[key]) { item.status = 'alias'; item.menu_id = mapAlias[key]; }
+    else {
+      var best = null, bestSkor = 0;
+      menus.forEach(function (m) {
+        var sk = mirip(key, normNama(m.nama));
+        if (sk > bestSkor) { bestSkor = sk; best = m; }
+      });
+      if (best && bestSkor >= 0.72) { item.status = 'mirip'; item.saran = best.id; item.skor = bestSkor; }
+      else if (best) { item.saran = best.id; item.skor = bestSkor; }
+    }
+    hasil.push(item);
+  });
+  IMP.produk = hasil;
+}
+
+/* --- baca file --- */
+function bacaFile(file) {
+  IMP.file = file;
+  var ext = (file.name.split('.').pop() || '').toLowerCase();
+  var reader = new FileReader();
+  reader.onload = function () {
+    var rows = [];
+    try {
+      if (ext === 'xlsx' || ext === 'xls') {
+        if (!window.XLSX) { toast('Pembaca Excel belum termuat. Simpan file sebagai CSV lalu ulangi.', true); return; }
+        var wb = XLSX.read(new Uint8Array(reader.result), { type: 'array' });
+        var ws = wb.Sheets[wb.SheetNames[0]];
+        rows = XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: '' });
+        rows = rows.filter(function (r) { return r.some(function (c) { return String(c).trim() !== ''; }); });
+      } else {
+        rows = parseCSV(String(reader.result));
+      }
+    } catch (e) {
+      toast('Gagal membaca file: ' + e.message, true);
+      return;
+    }
+    if (!rows.length) { toast('File kosong atau formatnya tidak dikenali', true); return; }
+    var hi = pilihHeader(rows);
+    IMP.header = rows[hi].map(function (c) { return String(c).trim(); });
+    IMP.rows = rows.slice(hi + 1);
+    IMP.map = deteksiKolom(IMP.header);
+    cocokkanProduk();
+    render();
+  };
+  if (ext === 'xlsx' || ext === 'xls') reader.readAsArrayBuffer(file);
+  else reader.readAsText(file);
+}
+
+/* --- eksekusi impor --- */
+async function jalankanImpor() {
+  var belum = IMP.produk.filter(function (p) { return !p.menu_id; });
+  if (belum.length) return toast('Masih ada ' + belum.length + ' nama produk yang belum dipetakan', true);
+  if (IMP.map.qty < 0) return toast('Kolom jumlah belum dipilih', true);
+  if (IMP.busy) return;
+  IMP.busy = true;
+  var btn = $('#imp-go');
+  if (btn) { btn.disabled = true; btn.textContent = 'Mengimpor...'; }
+
+  var peta = {};
+  IMP.produk.forEach(function (p) { peta[p.key] = p; });
+  var grup = {}, urut = [];
+  var pakaiTanggalManual = IMP.map.tanggal < 0;
+
+  IMP.rows.forEach(function (r) {
+    var nama = String(r[IMP.map.nama] == null ? '' : r[IMP.map.nama]).trim();
+    if (!nama) return;
+    var p = peta[normNama(nama)];
+    if (!p || !p.menu_id) return;
+    var qty = Number(String(r[IMP.map.qty] || '0').replace(/[^0-9.,-]/g, '').replace(/\.(?=\d{3}\b)/g, '').replace(',', '.'));
+    if (!qty || qty <= 0) return;
+
+    var tgl = '';
+    if (!pakaiTanggalManual) tgl = String(r[IMP.map.tanggal] || '').trim();
+    var t = parseTanggal(tgl) || parseTanggal(IMP.tanggalManual) || new Date();
+    var kunciTgl = t.toISOString().slice(0, 10);
+    var nota = IMP.map.nota >= 0 ? String(r[IMP.map.nota] || '').trim() : '';
+    var kunci = kunciTgl + '|' + nota;
+    if (!grup[kunci]) {
+      grup[kunci] = { waktu: t.toISOString(), kode: 'IMP-' + kunciTgl.replace(/-/g, '') + (nota ? '-' + nota.replace(/\s+/g, '') : ''), items: [], total: 0 };
+      urut.push(kunci);
+    }
+    var harga = IMP.map.harga >= 0 ? Number(String(r[IMP.map.harga] || '0').replace(/[^0-9.,-]/g, '').replace(/\.(?=\d{3}\b)/g, '').replace(',', '.')) : 0;
+    var menu = menuById(p.menu_id);
+    grup[kunci].items.push({
+      menu_id: p.menu_id, nama: menu ? menu.nama : nama, qty: qty,
+      harga: harga || (menu ? Number(menu.harga_jual) : 0), hpp: hppOf(p.menu_id)
+    });
+    grup[kunci].total += (harga || (menu ? Number(menu.harga_jual) : 0)) * qty;
+  });
+
+  var jumlahPesanan = 0, total = 0;
+  try {
+    for (var i = 0; i < urut.length; i++) {
+      var g = grup[urut[i]];
+      if (!g.items.length) continue;
+      await API.simpanPesananImpor(g.items, g.waktu, g.kode, 'Impor Majoo' + (IMP.file ? ' (' + IMP.file.name + ')' : ''));
+      jumlahPesanan++; total += g.total;
+    }
+    await API.catatImpor({
+      sumber: 'majoo', nama_file: IMP.file ? IMP.file.name : null,
+      baris: IMP.rows.length, pesanan: jumlahPesanan, total: total
+    });
+    await API.load();
+    IMP.file = null; IMP.rows = []; IMP.header = []; IMP.produk = [];
+    IMP.map = { nama: -1, qty: -1, tanggal: -1, harga: -1, nota: -1 };
+    IMP.busy = false;
+    render();
+    toast(jumlahPesanan + ' pesanan diimpor, stok sudah dipotong');
+  } catch (e) {
+    IMP.busy = false;
+    if (btn) { btn.disabled = false; btn.textContent = 'Impor sekarang'; }
+    toast('Gagal impor: ' + e.message, true);
+  }
+}
+
+function parseTanggal(v) {
+  if (!v) return null;
+  var s = String(v).trim();
+  var d = new Date(s);
+  if (!isNaN(d.getTime())) return d;
+  var m = s.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})/);
+  if (m) return new Date(Number(m[3]), Number(m[2]) - 1, Number(m[1]));
+  m = s.match(/^(\d{4})[\/\-.](\d{1,2})[\/\-.](\d{1,2})/);
+  if (m) return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return null;
+}
+
+/* --- tampilan --- */
+function viewImpor() {
+  var adaFile = IMP.rows.length > 0;
+  var totalBaris = IMP.rows.length;
+  var belum = IMP.produk.filter(function (p) { return !p.menu_id; }).length;
+  var cocok = IMP.produk.length - belum;
+
+  var html = '<div class="card" style="margin-bottom:16px"><div class="card-head"><h3>1. Pilih file ekspor Majoo</h3>' +
+    '<span class="small muted">CSV / XLSX</span></div><div class="card-pad">' +
+    '<p class="small muted" style="margin-top:0">Di dashboard Majoo: <b>Penjualan &gt; Laporan &gt; Laporan Penjualan &gt; Detail Penjualan</b>, pilih periode, lalu Ekspor &rarr; Excel/CSV. ' +
+    'Bisa juga <b>Laporan Produk &gt; Penjualan Produk</b> (rekap per produk) untuk periode tertentu.</p>' +
+    '<div class="row"><label class="btn btn-ghost btn-sm" style="cursor:pointer">Pilih file<input type="file" id="imp-file" accept=".csv,.xlsx,.xls,text/csv" hidden></label>' +
+    (IMP.file ? '<span class="small"><b>' + esc(IMP.file.name) + '</b> · ' + totalBaris + ' baris</span>' : '<span class="small muted">Belum ada file</span>') +
+    '</div></div></div>';
+
+  if (adaFile) {
+    var opsi = function (sel) {
+      return IMP.header.map(function (h, i) {
+        return '<option value="' + i + '"' + (Number(sel) === i ? ' selected' : '') + '>' + esc(h || ('Kolom ' + (i + 1))) + '</option>';
+      }).join('');
+    };
+    html += '<div class="card" style="margin-bottom:16px"><div class="card-head"><h3>2. Cocokkan kolom</h3></div><div class="card-pad">' +
+      '<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(180px,1fr))">' +
+      '<div class="field"><label>Nama produk / menu *</label><select id="imp-m-nama"><option value="-1">— pilih —</option>' + opsi(IMP.map.nama) + '</select></div>' +
+      '<div class="field"><label>Jumlah terjual *</label><select id="imp-m-qty"><option value="-1">— pilih —</option>' + opsi(IMP.map.qty) + '</select></div>' +
+      '<div class="field"><label>Tanggal (opsional)</label><select id="imp-m-tanggal"><option value="-1">— tidak ada —</option>' + opsi(IMP.map.tanggal) + '</select></div>' +
+      '<div class="field"><label>Harga / total (opsional)</label><select id="imp-m-harga"><option value="-1">— tidak ada —</option>' + opsi(IMP.map.harga) + '</select></div>' +
+      '<div class="field"><label>No transaksi (opsional)</label><select id="imp-m-nota"><option value="-1">— tidak ada —</option>' + opsi(IMP.map.nota) + '</select></div>' +
+      '</div>' +
+      (IMP.map.tanggal < 0 ? '<div class="field" style="max-width:240px"><label>Tanggal transaksi untuk semua baris</label>' +
+        '<input type="date" id="imp-tanggal" value="' + esc(IMP.tanggalManual) + '"></div>' : '') +
+      '<div class="small muted">Contoh baris pertama: ' + esc((IMP.rows[0] || []).slice(0, 5).join(' | ')) + '</div>' +
+      '</div></div>';
+
+    html += '<div class="card" style="margin-bottom:16px"><div class="card-head"><h3>3. Cocokkan nama menu</h3>' +
+      '<span class="small muted">' + cocok + ' cocok · ' + belum + ' belum</span></div>' +
+      '<div style="overflow-x:auto"><table class="tbl"><thead><tr><th>Nama di file Majoo</th><th class="num">Qty</th><th>Status</th><th>Menu di sistem</th></tr></thead><tbody>' +
+      IMP.produk.map(function (p, i) {
+        var tag = p.status === 'cocok' ? '<span class="tag ok">Cocok</span>' :
+          p.status === 'alias' ? '<span class="tag ok">Dari pemetaan</span>' :
+            (p.menu_id ? '<span class="tag ok">Dipetakan</span>' :
+              (p.status === 'mirip' ? '<span class="tag warn">Mirip ' + Math.round(p.skor * 100) + '%</span>' : '<span class="tag bad">Tidak cocok</span>'));
+        var pilihan = '<option value="">— pilih menu —</option>' + state.data.menu.map(function (m) {
+          var sel = p.menu_id === m.id ? ' selected' : '';
+          return '<option value="' + esc(m.id) + '"' + sel + '>' + esc(m.nama) + '</option>';
+        }).join('');
+        return '<tr><td>' + esc(p.nama) + '</td><td class="num">' + nf(p.qty) + '</td><td>' + tag + '</td>' +
+          '<td><select data-map="' + i + '" style="border:1px solid var(--line-2);border-radius:9px;padding:6px 8px;background:#FFFDFA;max-width:230px">' +
+          (p.menu_id ? pilihan : pilihan) + '</select>' +
+          (p.status === 'mirip' && p.saran && !p.menu_id ? '<div class="small muted" style="margin-top:4px">Saran: ' + esc((menuById(p.saran) || {}).nama || '') + '</div>' : '') +
+          '</td></tr>';
+      }).join('') +
+      '</tbody></table></div>' +
+      '<div class="card-pad between"><span class="small muted">Pemetaan yang kamu ubah disimpan sebagai alias, jadi lain kali otomatis cocok.</span>' +
+      '<button class="btn btn-ghost btn-sm" id="imp-save-alias">Simpan pemetaan</button></div></div>';
+
+    html += '<div class="card"><div class="card-pad between"><div class="small">' +
+      '<b>' + cocok + '</b> produk dikenali · <b>' + totalBaris + '</b> baris siap diimpor' +
+      (belum ? '<div style="color:var(--bad)">Masih ada ' + belum + ' produk belum dipetakan.</div>' : '') +
+      '</div><button class="btn btn-primary" id="imp-go"' + (belum || !cocok ? ' disabled' : '') + '>Impor sekarang</button></div></div>';
+  }
+
+  html += '<div class="card" style="margin-top:16px"><div class="card-head"><h3>Catatan</h3></div><div class="card-pad small muted" style="line-height:1.7">' +
+    'Setiap baris jadi bagian dari pesanan pada tanggal transaksinya, dan stok bahan berkurang sesuai resep menu yang dipetakan. ' +
+    'Kalau file tidak punya kolom tanggal, semua baris masuk ke tanggal yang kamu isi. ' +
+    'Impor tidak menghapus pesanan lama; kalau terlanjur impor dua kali, batalkan pesanannya di halaman Laporan (stok otomatis kembali).' +
+    '</div></div>';
+
+  return html;
+}
+
+function bindImpor() {
+  var f = $('#imp-file');
+  if (f) f.onchange = function () { if (f.files[0]) bacaFile(f.files[0]); };
+  ['nama', 'qty', 'tanggal', 'harga', 'nota'].forEach(function (k) {
+    var el = $('#imp-m-' + k);
+    if (el) el.onchange = function () {
+      IMP.map[k] = Number(el.value);
+      cocokkanProduk();
+      render();
+    };
+  });
+  var tg = $('#imp-tanggal');
+  if (tg) tg.onchange = function () { IMP.tanggalManual = tg.value; };
+  Array.prototype.forEach.call(document.querySelectorAll('[data-map]'), function (sel) {
+    sel.onchange = function () {
+      var i = Number(sel.getAttribute('data-map'));
+      IMP.produk[i].menu_id = sel.value;
+      IMP.produk[i].status = sel.value ? 'manual' : 'belum';
+      render();
+    };
+  });
+  var sa = $('#imp-save-alias');
+  if (sa) sa.onclick = async function () {
+    try {
+      var n = 0;
+      for (var i = 0; i < IMP.produk.length; i++) {
+        var p = IMP.produk[i];
+        if (p.menu_id && p.status !== 'cocok') { await API.simpanAlias(p.nama, p.menu_id); n++; }
+      }
+      await API.load();
+      toast(n + ' pemetaan disimpan');
+      render();
+    } catch (e) { toast('Gagal menyimpan pemetaan: ' + e.message, true); }
+  };
+  var go = $('#imp-go');
+  if (go) go.onclick = jalankanImpor;
+}
+
+/* --- jalur Open API Majoo (belum aktif) --- */
+async function tarikTransaksiMajoo() {
+  var s = state.data.majoo || {};
+  if (!s.aktif || !s.base_url || !s.api_key) {
+    toast('API Majoo belum aktif. Isi base URL + API key dan aktifkan dulu.', true);
+    return;
+  }
+  try {
+    var res = await fetch(s.base_url.replace(/\/+$/, '') + '/orders', {
+      headers: { 'Authorization': 'Bearer ' + s.api_key, 'Accept': 'application/json' }
+    });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    var json = await res.json();
+    var list = Array.isArray(json) ? json : (json.data || json.orders || []);
+    toast(list.length + ' transaksi diterima. Sesuaikan pemetaan field dengan dokumentasi resmi Majoo.');
+    IMP.rows = list.map(function (o) {
+      return [o.date || o.created_at || o.tanggal, o.product_name || o.item || o.name, o.qty || o.quantity, o.price || o.total, o.invoice_no || o.id];
+    });
+    IMP.header = ['tanggal', 'nama produk', 'qty', 'harga', 'no transaksi'];
+    IMP.map = { nama: 1, qty: 2, tanggal: 0, harga: 3, nota: 4 };
+    cocokkanProduk();
+    state.tab = 'impor';
+    render();
+  } catch (e) {
+    toast('Gagal menarik data Majoo: ' + e.message, true);
+  }
 }
 
 /* ---------------- BOOT ---------------- */
