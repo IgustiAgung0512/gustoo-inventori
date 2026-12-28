@@ -17,6 +17,7 @@ Aplikasi stok bahan untuk Gustoo Coffee. Stok berkurang otomatis setiap ada pesa
 | `assets/seed-data.js` | Data awal (bahan, menu, resep) untuk mode demo |
 | `supabase/schema.sql` | Skema tabel, fungsi, dan RLS |
 | `supabase/seed.sql` | Data awal dari file COST GUSTOO COFFE. 2026.xlsx |
+| `supabase/migration-impor-majoo.sql` | Tabel alias/impor + fungsi impor + setelan Majoo |
 
 ## Cara pakai
 
@@ -31,6 +32,23 @@ Aplikasi stok bahan untuk Gustoo Coffee. Stok berkurang otomatis setiap ada pesa
 35 bahan, 31 menu, 156 baris resep, diambil dari file **COST GUSTOO COFFE. 2026.xlsx** (tab PRICE, RECIPE COFFEE, COFFEE COST, SISTEM MAJO). Harga bahan = harga per kemasan dibagi isi kemasan. HPP belum termasuk garnish/susut 10%.
 
 Catatan: resep KLEPON disusun dari tab RECIPE COFFEE (belum ada di COFFEE COST), dan resep TANGARINE di file sumber memakai bahan PINEAPLE sehingga perlu dicek ke dapur.
+
+
+## Keamanan akses (penting)
+
+- **Pendaftaran publik ditutup.** Ada trigger `trg_blokir_signup` di `auth.users` yang menolak pembuatan user dengan email yang tidak terdaftar di tabel `staff_allowlist`. Percobaan signup lewat API akan gagal dengan pesan "Pendaftaran ditutup".
+- **RLS di semua tabel** (bahan, menu, resep, pesanan, pesanan_item, mutasi_stok, menu_alias, impor_batch, majoo_settings) memakai policy `staff only` dengan fungsi `is_staff()`, yaitu cek apakah `auth.uid()` ada di tabel `staff`. User yang login tapi bukan staff tidak bisa baca maupun tulis.
+- `anon` tidak punya akses ke tabel mana pun.
+- Publishable key di `assets/config.js` aman dipublikasikan karena tanpa login dan tanpa status staff, semua request ditolak.
+
+### Menambah staff baru (jangan lewat signup)
+
+1. Masukkan email staff ke allowlist:
+   `insert into staff_allowlist(email) values ('email@staff.com');`
+2. Buat akunnya di Supabase: Authentication > Users > Add user (isi email + password, auto confirm). Bisa juga lewat invite.
+3. Daftarkan sebagai staff:
+   `insert into staff (user_id, nama) select id, 'Nama Staff' from auth.users where email = 'email@staff.com';`
+4. Cabut akses staff: `delete from staff where user_id = '...';` (akunnya boleh tetap ada, tapi tidak bisa akses data lagi).
 
 ## Setup ulang dari nol
 
