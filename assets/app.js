@@ -771,6 +771,12 @@ function viewStok() {
 }
 
 /* ---------------- MENU & RESEP ---------------- */
+function ketCatatan(m) {
+  /* "Resep belum diisi" sudah tampil sebagai label; yang ditampilkan di sini hanya catatan tambahannya */
+  var k = String(m.keterangan || '');
+  if (resepOf(m.id).length === 0) k = k.replace(/^Resep belum diisi\.?\s*/i, '');
+  return k.trim();
+}
 function viewMenu() {
   var cats = kategoriMenu();
   var html = cats.map(function (cat) {
@@ -790,7 +796,7 @@ function viewMenu() {
               '<div class="mmeta">' + nResep + ' bahan</div>'
             : '<div class="mmeta"><span class="tag warn">Resep belum diisi</span></div>' +
               '<div class="mmeta">Stok belum terpotong</div>') +
-          (m.keterangan ? '<div class="mmeta">' + esc(m.keterangan) + '</div>' : '') +
+          (ketCatatan(m) ? '<div class="mmeta">' + esc(ketCatatan(m)) + '</div>' : '') +
           '</button>';
       }).join('') + '</div></div></div>';
   }).join('');
