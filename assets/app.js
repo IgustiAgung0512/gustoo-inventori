@@ -138,10 +138,12 @@ var Demo = {
       items: db.items, mutasi: db.mutasi.slice().sort(function (a, b) { return new Date(b.waktu) - new Date(a.waktu); })
     };
   },
-  simpanPesananImpor: function (lines, waktu, kode, catatan) {
+  simpanPesananImpor: function (lines, waktu, kode, catatan, meta) {
     var db = this.read();
     var t = waktu || new Date().toISOString();
-    var p = { id: uid(), kode: kode || ('IMP-' + t.slice(2, 10).replace(/-/g, '')), waktu: t, total: 0, hpp: 0, catatan: catatan || null, status: 'selesai' };
+    meta = meta || {};
+    var p = { id: uid(), kode: kode || ('IMP-' + t.slice(2, 10).replace(/-/g, '')), waktu: t, total: 0, hpp: 0, catatan: catatan || null, status: 'selesai',
+      metode_bayar: meta.metode || null, jenis_order: meta.jenis || null, status_bayar: meta.status || null };
     lines.forEach(function (l) {
       p.total += Number(l.harga) * Number(l.qty);
       p.hpp += Number(l.hpp) * Number(l.qty);
@@ -329,9 +331,11 @@ var SB = {
       majoo: (res[7] && res[7].data && res[7].data[0]) || { base_url: '', api_key: '', aktif: false, last_sync: null }
     };
   },
-  simpanPesananImpor: async function (items, waktu, kode, catatan) {
+  simpanPesananImpor: async function (items, waktu, kode, catatan, meta) {
+    meta = meta || {};
     var r = await state.sb.rpc('catat_pesanan_impor', {
-      p_items: items, p_waktu: waktu, p_kode: kode || null, p_catatan: catatan || null
+      p_items: items, p_waktu: waktu, p_kode: kode || null, p_catatan: catatan || null,
+      p_metode: meta.metode || null, p_jenis: meta.jenis || null, p_status: meta.status || null
     });
     if (r.error) throw new Error(r.error.message);
     return r.data;
@@ -431,10 +435,10 @@ var API = {
   simpanResep: function (id, rows) {
     return state.mode === 'supabase' ? SB.simpanResep(id, rows) : Demo.simpanResep(id, rows);
   },
-  simpanPesananImpor: function (items, waktu, kode, catatan) {
+  simpanPesananImpor: function (items, waktu, kode, catatan, meta) {
     return state.mode === 'supabase'
-      ? SB.simpanPesananImpor(items, waktu, kode, catatan)
-      : Demo.simpanPesananImpor(items, waktu, kode, catatan);
+      ? SB.simpanPesananImpor(items, waktu, kode, catatan, meta)
+      : Demo.simpanPesananImpor(items, waktu, kode, catatan, meta);
   },
   simpanAlias: function (alias, menuId) {
     return state.mode === 'supabase' ? SB.simpanAlias(alias, menuId) : Demo.simpanAlias(alias, menuId);
@@ -859,8 +863,13 @@ function viewLaporan() {
   var riwayat = state.data.pesanan.slice(0, 20).map(function (p) {
     var its = state.data.items.filter(function (i) { return i.pesanan_id === p.id; });
     var ringkas = its.map(function (i) { return i.qty + 'x ' + i.nama_menu; }).join(', ');
+    var info = [];
+    if (p.metode_bayar) info.push(p.metode_bayar);
+    if (p.jenis_order) info.push(p.jenis_order);
+    if (p.status_bayar) info.push(p.status_bayar);
     return '<tr><td><div style="font-weight:600">' + esc(p.kode) + '</div>' +
-      '<div class="small muted">' + fmtWaktu(p.waktu) + '</div></td>' +
+      '<div class="small muted">' + fmtWaktu(p.waktu) + '</div>' +
+      (info.length ? '<div class="small muted">' + esc(info.join(' · ')) + '</div>' : '') + '</td>' +
       '<td class="small">' + esc(ringkas) + '</td>' +
       '<td class="num">' + rp(p.total) + '</td>' +
       '<td class="num">' + rp(Number(p.total) - Number(p.hpp)) + '</td>' +
@@ -1273,8 +1282,10 @@ function bindSetelan() {
 }
 
 /* ---------------- IMPOR PENJUALAN (MAJOO) ---------------- */
+var SKIP = '__lewati__';   /* penanda: produk tidak ada di menu, stok tidak dipotong */
 var IMP = {
-  file: null, header: [], rows: [], map: { nama: -1, qty: -1, tanggal: -1, harga: -1, nota: -1 },
+  file: null, header: [], rows: [],
+  map: { nama: -1, qty: -1, tanggal: -1, harga: -1, nota: -1, metode: -1, status: -1, jenis: -1 },
   tanggalManual: '', produk: [], total: 0, busy: false
 };
 
@@ -1335,21 +1346,36 @@ function parseCSV(text) {
 
 /* --- deteksi header & kolom --- */
 function pilihHeader(rows) {
-  var best = 0, bestScore = -1;
-  for (var i = 0; i < Math.min(rows.length, 8); i++) {
-    var teks = rows[i].filter(function (c) { return String(c).trim() !== '' && isNaN(Number(c)); }).length;
-    if (teks > bestScore) { bestScore = teks; best = i; }
+  /* ekspor Majoo menaruh ringkasan laporan di atas tabel, jadi header tabel
+     bisa jauh dari baris pertama. Cari baris yang paling mirip header. */
+  var pola = ['no transaksi', 'waktu', 'nama produk', 'nama menu', 'produk', 'quantity',
+    'qty', 'jumlah', 'harga', 'sub total', 'subtotal', 'kategori', 'metode', 'status'];
+  var best = 0, bestSkor = -1;
+  for (var i = 0; i < Math.min(rows.length, 60); i++) {
+    var teks = 0, kena = 0;
+    (rows[i] || []).forEach(function (c) {
+      var t = String(c == null ? '' : c).trim();
+      if (!t || !isNaN(Number(t))) return;
+      teks++;
+      var n = t.toLowerCase();
+      if (pola.some(function (q) { return n.indexOf(q) >= 0; })) kena++;
+    });
+    var skor = kena * 10 + Math.min(teks, 8);
+    if (skor > bestSkor) { bestSkor = skor; best = i; }
   }
   return best;
 }
 function deteksiKolom(header) {
-  var map = { nama: -1, qty: -1, tanggal: -1, harga: -1, nota: -1 };
+  var map = { nama: -1, qty: -1, tanggal: -1, harga: -1, nota: -1, metode: -1, status: -1, jenis: -1 };
   var pola = {
     nama: ['nama produk', 'nama menu', 'produk', 'product', 'menu', 'item', 'nama'],
     qty: ['qty', 'quantity', 'jumlah', 'terjual', 'jml', 'kuantitas'],
     tanggal: ['tanggal', 'tgl', 'date', 'waktu', 'jam'],
     harga: ['harga jual', 'harga', 'price', 'total', 'subtotal', 'penjualan', 'omzet', 'amount'],
-    nota: ['no transaksi', 'nomor transaksi', 'no struk', 'invoice', 'receipt', 'nota', 'order', 'kode']
+    nota: ['no transaksi', 'nomor transaksi', 'no struk', 'invoice', 'receipt', 'nota', 'order', 'kode'],
+    metode: ['metode pembayaran', 'metode bayar', 'metode', 'payment method', 'tipe bayar'],
+    status: ['status pembayaran', 'status bayar', 'status'],
+    jenis: ['jenis order', 'jenis pesanan', 'tipe order', 'order type', 'jenis transaksi']
   };
   header.forEach(function (h, i) {
     var t = normNama(h);
@@ -1557,14 +1583,22 @@ async function jalankanImpor() {
   IMP.produk.forEach(function (p) { peta[p.key] = p; });
   var grup = {}, urut = [];
   var pakaiTanggalManual = IMP.map.tanggal < 0;
+  var kol = function (r, k) {
+    var i = IMP.map[k];
+    return i >= 0 ? String(r[i] == null ? '' : r[i]).trim() : '';
+  };
+  var dilewati = 0;
 
   IMP.rows.forEach(function (r) {
     var nama = String(r[IMP.map.nama] == null ? '' : r[IMP.map.nama]).trim();
     if (!nama) return;
     var p = peta[normNama(nama)];
     if (!p || !p.menu_id) return;
+    if (p.menu_id === SKIP) { dilewati++; return; }
     var qty = Number(String(r[IMP.map.qty] || '0').replace(/[^0-9.,-]/g, '').replace(/\.(?=\d{3}\b)/g, '').replace(',', '.'));
     if (!qty || qty <= 0) return;
+    var status = kol(r, 'status');
+    if (/batal|cancel|refund|void|gagal/i.test(status)) { dilewati++; return; }
 
     var tgl = '';
     if (!pakaiTanggalManual) tgl = String(r[IMP.map.tanggal] || '').trim();
@@ -1573,7 +1607,12 @@ async function jalankanImpor() {
     var nota = IMP.map.nota >= 0 ? String(r[IMP.map.nota] || '').trim() : '';
     var kunci = kunciTgl + '|' + nota;
     if (!grup[kunci]) {
-      grup[kunci] = { waktu: t.toISOString(), kode: 'IMP-' + kunciTgl.replace(/-/g, '') + (nota ? '-' + nota.replace(/\s+/g, '') : ''), items: [], total: 0 };
+      grup[kunci] = {
+        waktu: t.toISOString(),
+        kode: 'IMP-' + kunciTgl.replace(/-/g, '') + (nota ? '-' + nota.replace(/\s+/g, '') : ''),
+        items: [], total: 0,
+        metode: kol(r, 'metode'), jenis: kol(r, 'jenis'), status: status
+      };
       urut.push(kunci);
     }
     var harga = IMP.map.harga >= 0 ? Number(String(r[IMP.map.harga] || '0').replace(/[^0-9.,-]/g, '').replace(/\.(?=\d{3}\b)/g, '').replace(',', '.')) : 0;
@@ -1590,7 +1629,9 @@ async function jalankanImpor() {
     for (var i = 0; i < urut.length; i++) {
       var g = grup[urut[i]];
       if (!g.items.length) continue;
-      await API.simpanPesananImpor(g.items, g.waktu, g.kode, 'Impor Majoo' + (IMP.file ? ' (' + IMP.file.name + ')' : ''));
+      await API.simpanPesananImpor(g.items, g.waktu, g.kode, 'Impor Majoo' + (IMP.file ? ' (' + IMP.file.name + ')' : ''), {
+        metode: g.metode, jenis: g.jenis, status: g.status
+      });
       jumlahPesanan++; total += g.total;
     }
     await API.catatImpor({
@@ -1599,10 +1640,10 @@ async function jalankanImpor() {
     });
     await API.load();
     IMP.file = null; IMP.rows = []; IMP.header = []; IMP.produk = [];
-    IMP.map = { nama: -1, qty: -1, tanggal: -1, harga: -1, nota: -1 };
+    IMP.map = { nama: -1, qty: -1, tanggal: -1, harga: -1, nota: -1, metode: -1, status: -1, jenis: -1 };
     IMP.busy = false;
     render();
-    toast(jumlahPesanan + ' pesanan diimpor, stok sudah dipotong');
+    toast(jumlahPesanan + ' pesanan diimpor, stok sudah dipotong' + (dilewati ? ', ' + dilewati + ' baris batal dilewati' : ''));
   } catch (e) {
     IMP.busy = false;
     if (btn) { btn.disabled = false; btn.textContent = 'Impor sekarang'; }
@@ -1626,8 +1667,9 @@ function parseTanggal(v) {
 function viewImpor() {
   var adaFile = IMP.rows.length > 0;
   var totalBaris = IMP.rows.length;
+  var lewati = IMP.produk.filter(function (p) { return p.menu_id === SKIP; }).length;
   var belum = IMP.produk.filter(function (p) { return !p.menu_id; }).length;
-  var cocok = IMP.produk.length - belum;
+  var cocok = IMP.produk.length - belum - lewati;
 
   var html = '<div class="card" style="margin-bottom:16px"><div class="card-head"><h3>1. Pilih file ekspor Majoo</h3>' +
     '<span class="small muted">CSV / XLSX / PDF</span></div><div class="card-pad">' +
@@ -1651,6 +1693,9 @@ function viewImpor() {
       '<div class="field"><label>Tanggal (opsional)</label><select id="imp-m-tanggal"><option value="-1">— tidak ada —</option>' + opsi(IMP.map.tanggal) + '</select></div>' +
       '<div class="field"><label>Harga / total (opsional)</label><select id="imp-m-harga"><option value="-1">— tidak ada —</option>' + opsi(IMP.map.harga) + '</select></div>' +
       '<div class="field"><label>No transaksi (opsional)</label><select id="imp-m-nota"><option value="-1">— tidak ada —</option>' + opsi(IMP.map.nota) + '</select></div>' +
+      '<div class="field"><label>Metode bayar (opsional)</label><select id="imp-m-metode"><option value="-1">— tidak ada —</option>' + opsi(IMP.map.metode) + '</select></div>' +
+      '<div class="field"><label>Status bayar (opsional)</label><select id="imp-m-status"><option value="-1">— tidak ada —</option>' + opsi(IMP.map.status) + '</select></div>' +
+      '<div class="field"><label>Jenis order (opsional)</label><select id="imp-m-jenis"><option value="-1">— tidak ada —</option>' + opsi(IMP.map.jenis) + '</select></div>' +
       '</div>' +
       (IMP.map.tanggal < 0 ? '<div class="field" style="max-width:240px"><label>Tanggal transaksi untuk semua baris</label>' +
         '<input type="date" id="imp-tanggal" value="' + esc(IMP.tanggalManual) + '"></div>' : '') +
@@ -1658,14 +1703,17 @@ function viewImpor() {
       '</div></div>';
 
     html += '<div class="card" style="margin-bottom:16px"><div class="card-head"><h3>3. Cocokkan nama menu</h3>' +
-      '<span class="small muted">' + cocok + ' cocok · ' + belum + ' belum</span></div>' +
+      '<span class="small muted">' + cocok + ' cocok · ' + belum + ' belum' + (lewati ? ' · ' + lewati + ' dilewati' : '') + '</span></div>' +
       '<div style="overflow-x:auto"><table class="tbl"><thead><tr><th>Nama di file Majoo</th><th class="num">Qty</th><th>Status</th><th>Menu di sistem</th></tr></thead><tbody>' +
       IMP.produk.map(function (p, i) {
-        var tag = p.status === 'cocok' ? '<span class="tag ok">Cocok</span>' :
+        var tag = p.menu_id === SKIP ? '<span class="tag neutral">Dilewati</span>' :
+          p.status === 'cocok' ? '<span class="tag ok">Cocok</span>' :
           p.status === 'alias' ? '<span class="tag ok">Dari pemetaan</span>' :
             (p.menu_id ? '<span class="tag ok">Dipetakan</span>' :
               (p.status === 'mirip' ? '<span class="tag warn">Mirip ' + Math.round(p.skor * 100) + '%</span>' : '<span class="tag bad">Tidak cocok</span>'));
-        var pilihan = '<option value="">— pilih menu —</option>' + state.data.menu.map(function (m) {
+        var pilihan = '<option value="">— pilih menu —</option>' +
+          '<option value="' + SKIP + '"' + (p.menu_id === SKIP ? ' selected' : '') + '>— lewati, stok tidak dipotong —</option>' +
+          state.data.menu.map(function (m) {
           var sel = p.menu_id === m.id ? ' selected' : '';
           return '<option value="' + esc(m.id) + '"' + sel + '>' + esc(m.nama) + '</option>';
         }).join('');
@@ -1677,10 +1725,12 @@ function viewImpor() {
       }).join('') +
       '</tbody></table></div>' +
       '<div class="card-pad between"><span class="small muted">Pemetaan yang kamu ubah disimpan sebagai alias, jadi lain kali otomatis cocok.</span>' +
-      '<button class="btn btn-ghost btn-sm" id="imp-save-alias">Simpan pemetaan</button></div></div>';
+      '<span class="row"><button class="btn btn-ghost btn-sm" id="imp-skip-sisa">Lewati yang belum dipetakan</button>' +
+      '<button class="btn btn-ghost btn-sm" id="imp-save-alias">Simpan pemetaan</button></span></div></div>';
 
     html += '<div class="card"><div class="card-pad between"><div class="small">' +
-      '<b>' + cocok + '</b> produk dikenali · <b>' + totalBaris + '</b> baris siap diimpor' +
+      '<b>' + cocok + '</b> produk dikenali' + (lewati ? ' · <b>' + lewati + '</b> dilewati' : '') +
+      ' · <b>' + totalBaris + '</b> baris di file' +
       (belum ? '<div style="color:var(--bad)">Masih ada ' + belum + ' produk belum dipetakan.</div>' : '') +
       '</div><button class="btn btn-primary" id="imp-go"' + (belum || !cocok ? ' disabled' : '') + '>Impor sekarang</button></div></div>';
   }
@@ -1697,7 +1747,7 @@ function viewImpor() {
 function bindImpor() {
   var f = $('#imp-file');
   if (f) f.onchange = function () { if (f.files[0]) bacaFile(f.files[0]); };
-  ['nama', 'qty', 'tanggal', 'harga', 'nota'].forEach(function (k) {
+  ['nama', 'qty', 'tanggal', 'harga', 'nota', 'metode', 'status', 'jenis'].forEach(function (k) {
     var el = $('#imp-m-' + k);
     if (el) el.onchange = function () {
       IMP.map[k] = Number(el.value);
@@ -1715,13 +1765,18 @@ function bindImpor() {
       render();
     };
   });
+  var sk = $('#imp-skip-sisa');
+  if (sk) sk.onclick = function () {
+    IMP.produk.forEach(function (p) { if (!p.menu_id) { p.menu_id = SKIP; p.status = 'lewati'; } });
+    render();
+  };
   var sa = $('#imp-save-alias');
   if (sa) sa.onclick = async function () {
     try {
       var n = 0;
       for (var i = 0; i < IMP.produk.length; i++) {
         var p = IMP.produk[i];
-        if (p.menu_id && p.status !== 'cocok') { await API.simpanAlias(p.nama, p.menu_id); n++; }
+        if (p.menu_id && p.menu_id !== SKIP && p.status !== 'cocok') { await API.simpanAlias(p.nama, p.menu_id); n++; }
       }
       await API.load();
       toast(n + ' pemetaan disimpan');
