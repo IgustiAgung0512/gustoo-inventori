@@ -20,6 +20,7 @@ Aplikasi stok bahan untuk Gustoo Coffee. Stok berkurang otomatis setiap ada pesa
 | `supabase/migration-impor-majoo.sql` | Tabel alias/impor + fungsi impor + setelan Majoo |
 | `supabase/migration-keamanan-staff.sql` | Allowlist signup, tabel staff, fungsi `is_staff()`, RLS staff only |
 | `supabase/migration-alias-majoo.sql` | Alias awal nama produk Majoo ke menu sistem (31 nama) |
+| `supabase/migration-opsi-kolom-impor.sql` | Kolom opsional impor: metode bayar, jenis order, status bayar |
 
 ## Cara pakai
 
@@ -56,7 +57,7 @@ Catatan: resep KLEPON disusun dari tab RECIPE COFFEE (belum ada di COFFEE COST),
 ## Setup ulang dari nol
 
 1. Buat proyek Supabase baru.
-2. SQL Editor → jalankan `supabase/schema.sql`, lalu `supabase/seed.sql`, lalu `supabase/migration-impor-majoo.sql`, lalu `supabase/migration-keamanan-staff.sql`, lalu `supabase/migration-alias-majoo.sql` (setelah menu ada).
+2. SQL Editor → jalankan `supabase/schema.sql`, lalu `supabase/seed.sql`, lalu `supabase/migration-impor-majoo.sql`, lalu `supabase/migration-keamanan-staff.sql`, lalu `supabase/migration-opsi-kolom-impor.sql`, lalu `supabase/migration-alias-majoo.sql` (setelah menu ada).
 3. Authentication → Users → tambah user email + password (auto confirm).
 4. Isi `assets/config.js` dengan Project URL dan publishable key proyek.
 5. Daftarkan user itu sebagai staff (lihat bagian Keamanan akses).
