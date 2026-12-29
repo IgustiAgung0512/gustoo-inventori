@@ -21,6 +21,7 @@ Aplikasi stok bahan untuk Gustoo Coffee. Stok berkurang otomatis setiap ada pesa
 | `supabase/migration-keamanan-staff.sql` | Allowlist signup, tabel staff, fungsi `is_staff()`, RLS staff only |
 | `supabase/migration-alias-majoo.sql` | Alias awal nama produk Majoo ke menu sistem (31 nama) |
 | `supabase/migration-opsi-kolom-impor.sql` | Kolom opsional impor: metode bayar, jenis order, status bayar |
+| `supabase/migration-menu-majoo.sql` | 36 menu tambahan dari ekspor Majoo (resep belum diisi) |
 
 ## Cara pakai
 
@@ -36,6 +37,8 @@ Aplikasi stok bahan untuk Gustoo Coffee. Stok berkurang otomatis setiap ada pesa
 35 bahan, 31 menu, 156 baris resep, diambil dari file **COST GUSTOO COFFE. 2026.xlsx** (tab PRICE, RECIPE COFFEE, COFFEE COST, SISTEM MAJO). Harga bahan = harga per kemasan dibagi isi kemasan. HPP belum termasuk garnish/susut 10%.
 
 Catatan: resep KLEPON disusun dari tab RECIPE COFFEE (belum ada di COFFEE COST), dan resep TANGARINE di file sumber memakai bahan PINEAPLE sehingga perlu dicek ke dapur.
+
+Menu tambahan dari ekspor Majoo (36 produk: Food, Snack, Non Coffee, Coffee, Add-on/Pelengkap) **belum punya resep**, jadi stok untuk menu itu belum terpotong. Kolom `keterangan` di tabel menu menandainya, dan kartu menu di aplikasi menampilkan "Resep belum diisi".
 
 
 ## Keamanan akses (penting)
@@ -57,7 +60,7 @@ Catatan: resep KLEPON disusun dari tab RECIPE COFFEE (belum ada di COFFEE COST),
 ## Setup ulang dari nol
 
 1. Buat proyek Supabase baru.
-2. SQL Editor → jalankan `supabase/schema.sql`, lalu `supabase/seed.sql`, lalu `supabase/migration-impor-majoo.sql`, lalu `supabase/migration-keamanan-staff.sql`, lalu `supabase/migration-opsi-kolom-impor.sql`, lalu `supabase/migration-alias-majoo.sql` (setelah menu ada).
+2. SQL Editor → jalankan `supabase/schema.sql`, lalu `supabase/seed.sql`, lalu `supabase/migration-impor-majoo.sql`, lalu `supabase/migration-keamanan-staff.sql`, lalu `supabase/migration-opsi-kolom-impor.sql`, lalu `supabase/migration-menu-majoo.sql`, lalu `supabase/migration-alias-majoo.sql` (setelah menu ada).
 3. Authentication → Users → tambah user email + password (auto confirm).
 4. Isi `assets/config.js` dengan Project URL dan publishable key proyek.
 5. Daftarkan user itu sebagai staff (lihat bagian Keamanan akses).
