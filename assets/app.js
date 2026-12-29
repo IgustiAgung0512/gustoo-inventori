@@ -781,11 +781,17 @@ function viewMenu() {
       items.map(function (m) {
         var hpp = hppOf(m.id), margin = Number(m.harga_jual) - hpp;
         var pct = Number(m.harga_jual) ? Math.round(margin / Number(m.harga_jual) * 100) : 0;
+        var nResep = resepOf(m.id).length;
         return '<button class="menu-card" data-resep="' + esc(m.id) + '">' +
           '<div class="mname">' + esc(m.nama) + '</div>' +
           '<div class="mprice">' + rp(m.harga_jual) + '</div>' +
-          '<div class="mmeta">HPP ' + rp(hpp) + ' · margin ' + pct + '%</div>' +
-          '<div class="mmeta">' + resepOf(m.id).length + ' bahan</div></button>';
+          (nResep
+            ? '<div class="mmeta">HPP ' + rp(hpp) + ' · margin ' + pct + '%</div>' +
+              '<div class="mmeta">' + nResep + ' bahan</div>'
+            : '<div class="mmeta"><span class="tag warn">Resep belum diisi</span></div>' +
+              '<div class="mmeta">Stok belum terpotong</div>') +
+          (m.keterangan ? '<div class="mmeta">' + esc(m.keterangan) + '</div>' : '') +
+          '</button>';
       }).join('') + '</div></div></div>';
   }).join('');
   return '<div class="between" style="margin-bottom:14px"><div class="small muted">' +
