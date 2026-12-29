@@ -1398,10 +1398,122 @@ function cocokkanProduk() {
   IMP.produk = hasil;
 }
 
+/* --- baca PDF "Detail Penjualan" Majoo ---
+   PDF hasil print Majoo tetap menyimpan koordinat tiap kata, jadi tabelnya bisa
+   disusun ulang: kata dikelompokkan per baris (y), lalu per kolom (x). */
+var PDF_HEADER = ['No Transaksi', 'Waktu Order', 'Waktu Bayar', 'Jenis Order', 'Nama Produk',
+  'Deskripsi Produk', 'Kategori', 'Quantity', 'Harga Jual (Rp)', 'Harga Jual Ekstra (Rp)',
+  'Sub Total', 'Dilayani Oleh', 'Metode Pembayaran', 'Dana Diterima (Rp)', 'Status Pembayaran', 'Bayar Order'];
+/* batas kiri tiap kolom pada lebar halaman A4 landscape (842 pt) */
+var PDF_X = [36, 94.8, 132, 169.2, 203, 254.5, 303.6, 367.2, 408.9, 453, 506.6, 549.8, 589.3, 647.7, 693.2, 751.6];
+var PDF_LEBAR = 842;
+
+/* halaman: [{ lebar, kata: [{x, y, teks}] }] -> array baris (array 16 kolom) */
+function pdfKeBaris(halaman) {
+  var hasil = [];
+  halaman.forEach(function (hal) {
+    var skala = (hal.lebar || PDF_LEBAR) / PDF_LEBAR;
+    var kata = hal.kata.slice().sort(function (a, b) { return a.y - b.y || a.x - b.x; });
+    var klaster = [];
+    kata.forEach(function (w) {
+      var akhir = klaster[klaster.length - 1];
+      if (akhir && Math.abs(w.y - akhir.y0) <= 10) akhir.kata.push(w);
+      else klaster.push({ y0: w.y, kata: [w] });
+    });
+    klaster.forEach(function (k) {
+      var sel = {};
+      k.kata.forEach(function (w) {
+        var xs = w.x / skala, ci = 0;
+        for (var i = 0; i < PDF_X.length; i++) if (xs >= PDF_X[i] - 2) ci = i;
+        if (!sel[ci]) sel[ci] = [];
+        sel[ci].push(w);
+      });
+      var baris = PDF_HEADER.map(function (_, i) {
+        var arr = (sel[i] || []).slice().sort(function (a, b) { return a.y - b.y || a.x - b.x; });
+        return arr.map(function (w) { return w.teks; }).join(' ').trim();
+      });
+      hasil.push(baris);
+    });
+  });
+  return hasil;
+}
+
+/* buang header laporan + header tabel, sisakan baris item, rapikan angka Rp */
+function rapikanBarisPDF(baris) {
+  var rupiah = function (v) {
+    var t = String(v || '').replace(/[^0-9.,]/g, '');
+    if (!t) return '';
+    if (/,\d{1,2}$/.test(t) && t.indexOf('.') >= 0) t = t.replace(/\./g, '').replace(',', '.');
+    else t = t.replace(/,/g, '');
+    var n = parseFloat(t);
+    return isNaN(n) ? '' : String(Math.round(n));
+  };
+  var out = [], noTerakhir = '', waktuTerakhir = '', jenisTerakhir = '';
+  baris.forEach(function (r) {
+    var qty = String(r[7] || '').trim();
+    if (!/^\d+$/.test(qty)) return;                 /* bukan baris item */
+    if (!/^Rp/i.test(String(r[8] || '').trim())) return;
+    var no = String(r[0] || '').trim();
+    if (no) { noTerakhir = no; waktuTerakhir = String(r[1] || '').trim(); jenisTerakhir = String(r[3] || '').trim(); }
+    out.push([
+      no || noTerakhir, waktuTerakhir, String(r[2] || '').trim(), jenisTerakhir || String(r[3] || '').trim(),
+      String(r[4] || '').trim(), String(r[5] || '').trim(), String(r[6] || '').trim(), qty,
+      rupiah(r[8]), rupiah(r[9]), rupiah(r[10]), String(r[11] || '').trim(),
+      String(r[12] || '').trim(), rupiah(r[13]), String(r[14] || '').trim(), String(r[15] || '').trim()
+    ]);
+  });
+  return out;
+}
+
+/* ambil teks + koordinat dari file PDF lewat pdf.js (dimuat saat dibutuhkan) */
+async function bacaPDF(file) {
+  var lib;
+  try {
+    lib = await import('https://cdn.jsdelivr.net/npm/pdfjs-dist@4.6.82/build/pdf.min.mjs');
+    lib.GlobalWorkerOptions.workerSrc = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.6.82/build/pdf.worker.min.mjs';
+  } catch (e) {
+    toast('Pembaca PDF gagal dimuat (butuh internet). Ekspor ulang sebagai Excel/CSV.', true);
+    return;
+  }
+  var buf = await file.arrayBuffer();
+  var dok;
+  try { dok = await lib.getDocument({ data: buf }).promise; }
+  catch (e) { toast('PDF tidak bisa dibaca: ' + e.message, true); return; }
+
+  toast('Membaca PDF ' + dok.numPages + ' halaman...');
+  var halaman = [];
+  for (var p = 1; p <= dok.numPages; p++) {
+    var hal = await dok.getPage(p);
+    var isi = await hal.getTextContent();
+    var v = hal.view;
+    var tinggi = v[3] - v[1];
+    var kata = [];
+    isi.items.forEach(function (it) {
+      var t = String(it.str == null ? '' : it.str).trim();
+      if (!t) return;
+      kata.push({ x: it.transform[4] - v[0], y: tinggi - it.transform[5], teks: t });
+    });
+    halaman.push({ lebar: v[2] - v[0], kata: kata });
+  }
+  var semua = pdfKeBaris(halaman);
+  var rows = rapikanBarisPDF(semua);
+  if (!rows.length) {
+    toast('Tidak ada baris penjualan yang terbaca. Pastikan file ekspor "Detail Penjualan" Majoo, bukan rekap.', true);
+    return;
+  }
+  IMP.header = PDF_HEADER.slice();
+  IMP.rows = rows;
+  IMP.map = deteksiKolom(IMP.header);
+  cocokkanProduk();
+  render();
+  toast(rows.length + ' baris penjualan terbaca dari PDF');
+}
+
 /* --- baca file --- */
 function bacaFile(file) {
   IMP.file = file;
   var ext = (file.name.split('.').pop() || '').toLowerCase();
+  if (ext === 'pdf') { bacaPDF(file); return; }
   var reader = new FileReader();
   reader.onload = function () {
     var rows = [];
@@ -1503,8 +1615,8 @@ function parseTanggal(v) {
   var s = String(v).trim();
   var d = new Date(s);
   if (!isNaN(d.getTime())) return d;
-  var m = s.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})/);
-  if (m) return new Date(Number(m[3]), Number(m[2]) - 1, Number(m[1]));
+  var m = s.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})(?:[ T](\d{1,2})[:.](\d{2})(?:[:.](\d{2}))?)?/);
+  if (m) return new Date(Number(m[3]), Number(m[2]) - 1, Number(m[1]), Number(m[4] || 0), Number(m[5] || 0), Number(m[6] || 0));
   m = s.match(/^(\d{4})[\/\-.](\d{1,2})[\/\-.](\d{1,2})/);
   if (m) return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
   return null;
@@ -1518,10 +1630,11 @@ function viewImpor() {
   var cocok = IMP.produk.length - belum;
 
   var html = '<div class="card" style="margin-bottom:16px"><div class="card-head"><h3>1. Pilih file ekspor Majoo</h3>' +
-    '<span class="small muted">CSV / XLSX</span></div><div class="card-pad">' +
+    '<span class="small muted">CSV / XLSX / PDF</span></div><div class="card-pad">' +
     '<p class="small muted" style="margin-top:0">Di dashboard Majoo: <b>Penjualan &gt; Laporan &gt; Laporan Penjualan &gt; Detail Penjualan</b>, pilih periode, lalu Ekspor &rarr; Excel/CSV. ' +
+    'File <b>PDF</b> hasil print Detail Penjualan juga bisa diunggah (tabelnya dibaca per kolom). ' +
     'Bisa juga <b>Laporan Produk &gt; Penjualan Produk</b> (rekap per produk) untuk periode tertentu.</p>' +
-    '<div class="row"><label class="btn btn-ghost btn-sm" style="cursor:pointer">Pilih file<input type="file" id="imp-file" accept=".csv,.xlsx,.xls,text/csv" hidden></label>' +
+    '<div class="row"><label class="btn btn-ghost btn-sm" style="cursor:pointer">Pilih file<input type="file" id="imp-file" accept=".csv,.xlsx,.xls,.pdf,text/csv,application/pdf" hidden></label>' +
     (IMP.file ? '<span class="small"><b>' + esc(IMP.file.name) + '</b> · ' + totalBaris + ' baris</span>' : '<span class="small muted">Belum ada file</span>') +
     '</div></div></div>';
 
